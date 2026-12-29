@@ -1011,6 +1011,31 @@ cmd_links() {
         || info "this takes effect while the menu is running: multicodex menu"
 }
 
+# Private stdio transport for the menu. Use the same profile paths as launch,
+# including when the selected account's desktop app is closed.
+limits_server() {
+    local name="${1:-}" profile_home binary
+    valid_name "$name" || die "invalid profile"
+    if [ "$name" = default ]; then
+        profile_home="$HOME/.codex"
+        unset CODEX_ELECTRON_USER_DATA_PATH
+    else
+        profile_home="$(codex_home "$name")"
+        CODEX_ELECTRON_USER_DATA_PATH="$(data_dir "$name")"
+        export CODEX_ELECTRON_USER_DATA_PATH
+    fi
+    [ -d "$profile_home" ] || exit 2
+    export CODEX_HOME="$profile_home"
+    unset OPENAI_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN
+    is_codex_app "$APP" || exit 3
+    for binary in "$APP/Contents/Resources/codex-cli/bin/codex" "$APP/Contents/Resources/codex"; do
+        if [ -x "$binary" ]; then
+            exec "$binary" app-server
+        fi
+    done
+    exit 3
+}
+
 cmd_menu() {
     local action="${1:-install}" binary="$MENU_APP/Contents/MacOS/MultiCodex"
     [ $# -le 1 ] || die "usage: multicodex menu [remove]"
@@ -1028,15 +1053,16 @@ cmd_menu() {
         *) die "usage: multicodex menu [remove]" ;;
     esac
 
-    local source="$SELF/tools/menu.swift" identity plist="$MENU_APP/Contents/Info.plist"
+    local source="$SELF/tools/menu.swift" limits="$SELF/tools/limits.swift" identity plist="$MENU_APP/Contents/Info.plist"
     [ -f "$source" ] || die "missing $source"
+    [ -f "$limits" ] || die "missing $limits"
     command -v swiftc >/dev/null 2>&1 \
         || die "the menu needs Apple's command line tools — run: xcode-select --install"
     bold "Building the MultiCodex menu"
     pkill -f "^$binary\$" >/dev/null 2>&1 || true
     rm -rf "$MENU_APP"
     mkdir -p "$MENU_APP/Contents/MacOS"
-    swiftc -O -o "$binary" "$source" || die "could not build the menu"
+    swiftc -O -o "$binary" "$source" "$limits" || die "could not build the menu"
     cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1199,6 +1225,7 @@ main() {
         open)    cmd_open "$@" ;;
         links)   cmd_links "$@" ;;
         menu)    cmd_menu "$@" ;;
+        --limits-server) limits_server "$@" ;;
         sync)    cmd_sync "$@" ;;
         repair)  cmd_repair "$@" ;;
         sessions) cmd_sessions "$@" ;;

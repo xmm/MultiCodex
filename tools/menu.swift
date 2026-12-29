@@ -1,8 +1,8 @@
 // The MultiCodex menu-bar item. Built by `multicodex menu`.
 //
 // macOS hands every codex:// link to one application. This app takes that
-// role and passes each link to the account chosen in its menu. Everything
-// else it does is a call to the multicodex command it was built from.
+// role and passes each link to the account chosen in its menu. Profile
+// commands and limit queries use the multicodex command it was built from.
 
 import AppKit
 import ServiceManagement
@@ -28,6 +28,114 @@ func releaseLinks(then done: @escaping () -> Void) {
         return done()
     }
     setLinkHandler(codex, then: done)
+}
+
+// A native submenu takes over the item's click. Keep the existing action on
+// the label and reserve only the trailing part of the row for the inspector.
+final class ProfileRow: NSView {
+    let profile: Profile
+    let label: NSTextField
+    let status: NSTextField
+    let arrow = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Usage limits")!)
+    var overArrow = false { didSet { if overArrow != oldValue { needsDisplay = true } } }
+
+    init(_ profile: Profile) {
+        self.profile = profile
+        label = NSTextField(labelWithString: profile.title)
+        label.font = .menuFont(ofSize: 0)
+        label.sizeToFit()
+        status = NSTextField(labelWithString: profile.running ? "running" : profile.ready ? "" : "needs setup")
+        status.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
+        status.sizeToFit()
+        let width = 28 + label.frame.width + 5 + status.frame.width + 36
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: max(24, label.frame.height + 5)))
+        autoresizingMask = [.width]
+        label.setFrameOrigin(NSPoint(x: 26, y: floor((bounds.height - label.frame.height) / 2)))
+        status.setFrameOrigin(NSPoint(x: label.frame.maxX + 5, y: label.frame.minY))
+        arrow.frame = NSRect(x: width - 27, y: 0, width: 15, height: bounds.height)
+        arrow.autoresizingMask = [.minXMargin]
+        addSubview(label)
+        addSubview(status)
+        addSubview(arrow)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menuItem)
+        setAccessibilityLabel(profile.title + " " + status.stringValue)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let selected = enclosingMenuItem?.isHighlighted == true || overArrow
+        if selected {
+            NSColor.selectedContentBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 5, yRadius: 5).fill()
+        }
+        label.textColor = selected ? .selectedMenuItemTextColor : .labelColor
+        status.textColor = selected ? .selectedMenuItemTextColor : .secondaryLabelColor
+        arrow.contentTintColor = selected ? .selectedMenuItemTextColor : .secondaryLabelColor
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    func isArrow(_ point: NSPoint) -> Bool { point.x >= bounds.maxX - 32 }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        // AppKit sends mouseUp after the user releases the menu-bar button,
+        // including when they drag directly from the status icon.
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point), !isArrow(point), let item = enclosingMenuItem,
+              let menu = item.menu else { return }
+        let index = menu.index(of: item)
+        menu.cancelTracking()
+        if index >= 0 { menu.performActionForItem(at: index) }
+    }
+}
+
+// Read-only, so moving over the panel never steals focus from the tracking menu.
+final class LimitsPanel: NSPanel {
+    let text = NSTextField(wrappingLabelWithString: "")
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        ignoresMouseEvents = true
+        let background = NSVisualEffectView()
+        background.material = .menu
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 12
+        background.layer?.masksToBounds = true
+        contentView = background
+        text.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
+        background.addSubview(text)
+    }
+
+    func show(_ message: String, beside row: ProfileRow) {
+        guard let window = row.window, let visible = window.screen?.visibleFrame else { return }
+        let title = NSAttributedString(string: row.profile.title + " · Limits\n\n",
+                                       attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
+        let content = NSMutableAttributedString(attributedString: title)
+        content.append(NSAttributedString(string: message, attributes: [.font: NSFont.menuFont(ofSize: 12)]))
+        text.attributedStringValue = content
+        let width: CGFloat = 306
+        let height = min(visible.height, ceil(text.cell!.cellSize(forBounds:
+            NSRect(x: 0, y: 0, width: width - 30, height: .greatestFiniteMagnitude)).height) + 24)
+        let anchor = window.convertToScreen(row.convert(row.bounds, to: nil))
+        let right = anchor.maxX + 8
+        let x = right + width <= visible.maxX ? right : anchor.minX - width - 8
+        let y = min(visible.maxY - height, max(visible.minY, anchor.maxY - height))
+        setFrame(NSRect(x: max(x, visible.minX), y: y, width: width, height: height), display: true)
+        text.frame = NSRect(x: 15, y: 12, width: width - 30, height: height - 24)
+        if !isVisible { orderFrontRegardless() }
+    }
 }
 
 final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -163,16 +271,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(header("Open"))
         for profile in profiles {
-            let state = profile.running ? "running" : profile.ready ? "" : "needs setup"
             let open = entry(profile.title, #selector(openProfile(_:)), profile.name)
-            if !state.isEmpty {
-                let title = NSMutableAttributedString(string: profile.title)
-                title.append(NSAttributedString(string: "  \(state)", attributes: [
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                    .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
-                ]))
-                open.attributedTitle = title
-            }
+            open.view = ProfileRow(profile)
             menu.addItem(open)
         }
         menu.addItem(entry("Open All", #selector(openAll), nil))
@@ -183,6 +283,89 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
         menu.addItem(entry("Quit MultiCodex Menu", #selector(quit), nil))
+    }
+
+    // NSMenu runs a nested tracking loop. Sample the pointer there too so
+    // hovering works while dragging and across the gap to the panel.
+    private let panel = LimitsPanel()
+    private var tracking: Timer?
+    private var activeRow: ProfileRow?
+    private var cache: [String: (until: Date, message: Result<Limits, LimitsError>)] = [:]
+    private var loading = Set<String>()
+    private var nextUpdate = Date.distantPast
+
+    func menuWillOpen(_ menu: NSMenu) {
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self, weak menu] _ in
+            guard let menu else { return }
+            self?.trackLimits(menu)
+        }
+        tracking = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        tracking?.invalidate()
+        tracking = nil
+        activeRow?.overArrow = false
+        activeRow = nil
+        panel.orderOut(nil)
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        for entry in menu.items { entry.view?.needsDisplay = true }
+    }
+
+    private func trackLimits(_ menu: NSMenu) {
+        let mouse = NSEvent.mouseLocation
+        let now = Date()
+        if let row = activeRow, panel.isVisible, panel.frame.insetBy(dx: -10, dy: 0).contains(mouse) {
+            if now >= nextUpdate { showLimits(row) }
+            return
+        }
+        var hovered: ProfileRow?
+        for entry in menu.items {
+            guard let row = entry.view as? ProfileRow, let window = row.window else { continue }
+            let point = row.convert(window.convertPoint(fromScreen: mouse), from: nil)
+            if row.bounds.contains(point), row.isArrow(point) { hovered = row; break }
+        }
+        if hovered !== activeRow {
+            activeRow?.overArrow = false
+            activeRow = hovered
+            hovered?.overArrow = true
+            panel.orderOut(nil)
+            // Avoid starting Codex for every profile the pointer passes.
+            nextUpdate = now.addingTimeInterval(0.15)
+        } else if let row = hovered, now >= nextUpdate {
+            showLimits(row)
+        }
+    }
+
+    private func showLimits(_ row: ProfileRow) {
+        let now = Date(), name = row.profile.name
+        nextUpdate = now.addingTimeInterval(1)
+        if let cached = cache[name], cached.until > now {
+            switch cached.message {
+            case .success(let limits): panel.show(limits.summary(at: now), beside: row)
+            case .failure(let problem): panel.show(problem.rawValue, beside: row)
+            }
+            return
+        }
+        panel.show("Loading limits…", beside: row)
+        guard loading.insert(name).inserted else { return }
+        let client = LimitsClient(cli: cli)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try client.read(profile: name) }
+                .mapError { $0 as? LimitsError ?? .unavailable }
+            RunLoop.main.perform(inModes: [.default, .eventTracking]) {
+                self.loading.remove(name)
+                let now = Date()
+                var until = now.addingTimeInterval(10)
+                if case .success(let limits) = result { until = limits.validUntil(from: now) }
+                self.cache[name] = (until, result)
+                if self.activeRow?.profile.name == name { self.nextUpdate = .distantPast }
+            }
+        }
     }
 
     @objc func chooseTarget(_ sender: NSMenuItem) {
@@ -294,22 +477,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-if CommandLine.arguments.contains("--release") {
-    let done = DispatchSemaphore(value: 0)
-    releaseLinks { done.signal() }
-    _ = done.wait(timeout: .now() + 5)
-    exit(0)
-}
+@main
+struct MenuApp {
+    static func main() {
+        if CommandLine.arguments.contains("--release") {
+            let done = DispatchSemaphore(value: 0)
+            releaseLinks { done.signal() }
+            _ = done.wait(timeout: .now() + 5)
+            exit(0)
+        }
 
-let app = NSApplication.shared
-let controller = Controller()
-if CommandLine.arguments.contains("--print-menu") {
-    // What the menu would show, for checking an install without clicking it.
-    let menu = NSMenu()
-    controller.menuNeedsUpdate(menu)
-    for entry in menu.items { print(entry.isSeparatorItem ? "---" : (entry.state == .on ? "✓ " : "  ") + entry.title) }
-    exit(0)
+        let app = NSApplication.shared
+        let controller = Controller()
+        if CommandLine.arguments.contains("--print-menu") {
+            // What the menu would show, for checking an install without clicking it.
+            let menu = NSMenu()
+            controller.menuNeedsUpdate(menu)
+            for entry in menu.items { print(entry.isSeparatorItem ? "---" : (entry.state == .on ? "✓ " : "  ") + entry.title) }
+            exit(0)
+        }
+        app.delegate = controller
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(controller) { app.run() }
+    }
 }
-app.delegate = controller
-app.setActivationPolicy(.accessory)
-app.run()
