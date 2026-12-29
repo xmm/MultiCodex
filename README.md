@@ -56,10 +56,10 @@ This adds a small menu to the menu bar. From it you can:
 
 - choose where `codex://` links open: the default account, one profile, or ask each time
 - see which accounts are running and open any of them
-- hover over the arrow at the right of a profile in **Open** to see its remaining usage and local reset times
+- hover anywhere on a profile row in **Open** for 0.3 seconds to see its remaining usage and local reset times
 - create a new account
 
-Click the profile name or status to open it. Hovering over the arrow asks the desktop app’s bundled Codex CLI for that profile’s ChatGPT limits, even when the profile is closed. The menu caches results in memory for up to a minute and refreshes at the next reset while the panel is open. If you already installed the menu, run `multicodex menu` again to rebuild it.
+Click the profile name or status to open it. Hovering over a profile asks the desktop app’s bundled Codex CLI for that profile’s ChatGPT limits, even when the profile is closed. The menu caches results in memory for up to a minute and refreshes at the next reset while the panel is open. If you already installed the menu, run `multicodex menu` again to rebuild it.
 
 macOS gives `codex://` links to one app, so the menu receives them and passes each one to the account you chose. That includes the link that finishes a sign-in to a connector. It needs Apple's command line tools (`xcode-select --install`). Remove it with `multicodex menu remove`.
 

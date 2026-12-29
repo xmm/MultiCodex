@@ -37,7 +37,7 @@ final class ProfileRow: NSView {
     let label: NSTextField
     let status: NSTextField
     let arrow = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Usage limits")!)
-    var overArrow = false { didSet { if overArrow != oldValue { needsDisplay = true } } }
+    var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
 
     init(_ profile: Profile) {
         self.profile = profile
@@ -65,7 +65,7 @@ final class ProfileRow: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let selected = enclosingMenuItem?.isHighlighted == true || overArrow
+        let selected = enclosingMenuItem?.isHighlighted == true || isHovered
         if selected {
             NSColor.selectedContentBackgroundColor.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 5, yRadius: 5).fill()
@@ -307,7 +307,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         tracking?.invalidate()
         tracking = nil
-        activeRow?.overArrow = false
+        activeRow?.isHovered = false
         activeRow = nil
         panel.orderOut(nil)
     }
@@ -319,23 +319,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func trackLimits(_ menu: NSMenu) {
         let mouse = NSEvent.mouseLocation
         let now = Date()
-        if let row = activeRow, panel.isVisible, panel.frame.insetBy(dx: -10, dy: 0).contains(mouse) {
-            if now >= nextUpdate { showLimits(row) }
-            return
-        }
         var hovered: ProfileRow?
         for entry in menu.items {
             guard let row = entry.view as? ProfileRow, let window = row.window else { continue }
             let point = row.convert(window.convertPoint(fromScreen: mouse), from: nil)
-            if row.bounds.contains(point), row.isArrow(point) { hovered = row; break }
+            if row.bounds.contains(point) { hovered = row; break }
+        }
+        // Check the rows first: the panel's gap can overlap the menu edge.
+        if hovered == nil, panel.isVisible, panel.frame.insetBy(dx: -10, dy: 0).contains(mouse) {
+            hovered = activeRow
         }
         if hovered !== activeRow {
-            activeRow?.overArrow = false
+            activeRow?.isHovered = false
             activeRow = hovered
-            hovered?.overArrow = true
+            hovered?.isHovered = true
             panel.orderOut(nil)
             // Avoid starting Codex for every profile the pointer passes.
-            nextUpdate = now.addingTimeInterval(0.15)
+            nextUpdate = now.addingTimeInterval(0.3)
         } else if let row = hovered, now >= nextUpdate {
             showLimits(row)
         }
@@ -363,7 +363,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 var until = now.addingTimeInterval(10)
                 if case .success(let limits) = result { until = limits.validUntil(from: now) }
                 self.cache[name] = (until, result)
-                if self.activeRow?.profile.name == name { self.nextUpdate = .distantPast }
+                // An earlier request can finish during a new hover delay.
+                if self.panel.isVisible, self.activeRow?.profile.name == name {
+                    self.nextUpdate = .distantPast
+                }
             }
         }
     }
